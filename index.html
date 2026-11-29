@@ -25,6 +25,10 @@ button{cursor:pointer;background:var(--ac);color:#fff;border:0}
 .p.old{border-color:var(--wr);background:var(--wrb)}
 .n{font-weight:600}
 .m{color:var(--mut);font-size:.85rem}
+.fresh{border-color:var(--ok);animation:fl 2.5s ease-out}
+@keyframes fl{from{background:var(--okb)}to{background:var(--card)}}
+.cp{width:auto;padding:5px 10px;font-size:.78rem;background:transparent;color:var(--ac);border:1px solid var(--bd);margin-top:6px}
+.r{text-align:right}
 .t{font-variant-numeric:tabular-nums;font-weight:600;color:var(--ac)}
 .tag{display:inline-block;font-size:.72rem;padding:2px 8px;border-radius:99px;margin-top:4px;background:var(--okb);color:var(--ok)}
 .old .tag{background:transparent;color:var(--wr);border:1px solid var(--wr)}
@@ -47,7 +51,7 @@ button{cursor:pointer;background:var(--ac);color:#fff;border:0}
 <div><label>Día</label><input type="date" id="day"></div>
 <div><label>Desde</label><input type="time" id="h1"></div>
 <div><label>Hasta</label><input type="time" id="h2"></div>
-<div><label>Buscar</label><input type="search" id="q" placeholder="Nombre o celular"></div>
+<div><label>Buscar</label><input type="search" id="q" placeholder="Nombre"></div>
 </div>
 <label class="chk"><input type="checkbox" id="onlyNew" checked> Mostrar solo los que realmente son primera vez</label>
 
@@ -56,17 +60,18 @@ button{cursor:pointer;background:var(--ac);color:#fff;border:0}
 <div class="stat"><b id="sNew">0</b><span>Nuevos</span></div>
 <div class="stat"><b id="sOld">0</b><span>Ya habían venido</span></div>
 </div>
+<button id="copyAll" style="margin-bottom:10px">Copiar todos los nombres</button>
 <div id="list"></div>
 <div id="msg"></div>
 
 <script>
 // ====== CONFIGURACIÓN ======
 const SHEET_URL = "https://docs.google.com/spreadsheets/d/e/2PACX-1vQEdNnEtwfg2ul4uA7J7nOw5ecaDx388qB0VPylwEhQkKXCXeia3EMeQhyDYzqL-ocSnRHrD9ec9zMm/pub?output=csv";
-const REFRESH_MS = 60000;
+const REFRESH_MS = 15000; // 15 segundos
 // ===========================
 
 const $ = id => document.getElementById(id);
-let header = [], raw = [], cols = {t:0,n:1,p:2}, rows = [];
+let cur = [], seen = new Set(), first = true, header = [], raw = [], cols = {t:0,n:1,p:2}, rows = [];
 
 function parseCSV(s){
   const out=[];let r=[],f="",q=false;
@@ -138,18 +143,36 @@ function render(){
   const day=$("day").value, h1=$("h1").value, h2=$("h2").value, q=$("q").value.toLowerCase().trim(), only=$("onlyNew").checked;
   let list = rows.filter(r=>r.day===day);
   list = list.filter(r=>{ const hm=pad(r.dt.getHours())+":"+pad(r.dt.getMinutes()); return (!h1||hm>=h1)&&(!h2||hm<=h2); });
-  if(q) list = list.filter(r=>r.name.toLowerCase().includes(q)||r.tel.includes(q));
+  if(q) list = list.filter(r=>r.name.toLowerCase().includes(q));
   const nOld=list.filter(r=>r.old).length;
   $("sAll").textContent=list.length; $("sOld").textContent=nOld; $("sNew").textContent=list.length-nOld;
   const shown = only ? list.filter(r=>!r.old) : list;
-  $("list").innerHTML = shown.slice().reverse().map(r=>`
-    <div class="p ${r.old?"old":""}"><div><div class="n">${esc(r.name||"(sin nombre)")}</div>
-    <div class="m">${esc(r.tel)}</div><span class="tag">${r.old?esc(r.why):"Primera vez"}</span></div>
-    <div class="t">${pad(r.dt.getHours())}:${pad(r.dt.getMinutes())}</div></div>`).join("");
+  cur = shown.slice().reverse();
+  $("list").innerHTML = cur.map((r,i)=>`
+    <div class="p ${r.old?"old":""} ${r.fresh?"fresh":""}"><div><div class="n">${esc(r.name||"(sin nombre)")}</div>
+    <span class="tag">${r.old?esc(r.why):"Primera vez"}</span></div>
+    <div class="r"><div class="t">${pad(r.dt.getHours())}:${pad(r.dt.getMinutes())}</div>
+    <button class="cp" data-i="${i}">Copiar</button></div></div>`).join("");
   $("msg").textContent = shown.length ? "" : "No hay registros con estos filtros.";
 }
 const esc = s => String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 
+function markFresh(){
+  for(const r of rows){
+    const k=r.dt.getTime()+"|"+r.kn+"|"+r.kp;
+    if(!first && !seen.has(k)) r.fresh=true;
+    seen.add(k);
+  }
+  first=false;
+}
+function copyText(t,btn){
+  const done=()=>{const o=btn.textContent;btn.textContent="¡Copiado!";setTimeout(()=>btn.textContent=o,1200)};
+  if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(t).then(done,()=>fb())}
+  else fb();
+  function fb(){const a=document.createElement("textarea");a.value=t;document.body.appendChild(a);a.select();try{document.execCommand("copy");done()}catch(e){}a.remove()}
+}
+$("list").addEventListener("click",e=>{const b=e.target.closest(".cp");if(b)copyText(cur[+b.dataset.i].name,b)});
+$("copyAll").onclick=e=>copyText(cur.map(r=>r.name).join("\n"),e.target);
 async function load(){
   try{
     const res = await fetch(SHEET_URL+"&t="+Date.now());
@@ -159,8 +182,8 @@ async function load(){
     const d=detect();
     if(d.t<0||d.n<0||d.p<0){ $("map").style.display="block"; cols={t:Math.max(d.t,0),n:Math.max(d.n,0),p:Math.max(d.p,0)}; }
     else cols=d;
-    fillSelects(); build(); render();
-    $("upd").textContent="Actualizado a las "+new Date().toLocaleTimeString("es",{hour:"2-digit",minute:"2-digit"})+" · se refresca cada minuto";
+    fillSelects(); build(); markFresh(); render();
+    $("upd").textContent="Actualizado a las "+new Date().toLocaleTimeString("es",{hour:"2-digit",minute:"2-digit"})+" · se actualiza cada 15 segundos";
   }catch(e){
     $("upd").textContent="No se pudo cargar la hoja. Revisa que esté publicada como web y que abras esta página desde un servidor (no como archivo local en algunos navegadores).";
   }
