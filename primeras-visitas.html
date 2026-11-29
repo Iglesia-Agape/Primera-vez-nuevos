@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Primeras visitas · Ágape</title>
+<style>
+:root{--bg:#f6f5f2;--card:#fff;--tx:#1d1d1b;--mut:#6b6b66;--bd:#e2e0da;--ac:#2f5d8a;--ok:#1f7a4d;--okb:#e3f4ea;--wr:#a35a00;--wrb:#fdf0dc}
+@media(prefers-color-scheme:dark){:root{--bg:#161618;--card:#202024;--tx:#f1f0ec;--mut:#9a9a95;--bd:#333338;--ac:#7fb0e0;--ok:#6fd39d;--okb:#17352a;--wr:#f0b45c;--wrb:#3b2c12}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font:16px/1.4 system-ui,sans-serif;padding:16px;max-width:760px;margin-inline:auto}
+h1{font-size:1.3rem;margin:0 0 2px}
+.sub{color:var(--mut);font-size:.85rem;margin-bottom:14px}
+.bar{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin-bottom:10px}
+label{font-size:.75rem;color:var(--mut);display:block;margin-bottom:2px}
+input,select,button{width:100%;padding:9px;border:1px solid var(--bd);border-radius:8px;background:var(--card);color:var(--tx);font:inherit}
+button{cursor:pointer;background:var(--ac);color:#fff;border:0}
+.chk{display:flex;align-items:center;gap:8px;margin:6px 0 12px;font-size:.9rem}
+.chk input{width:auto}
+.stats{display:flex;gap:8px;margin-bottom:12px}
+.stat{flex:1;background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:8px 10px;text-align:center}
+.stat b{display:block;font-size:1.4rem}
+.stat span{font-size:.75rem;color:var(--mut)}
+.p{background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:10px 12px;margin-bottom:8px;display:flex;justify-content:space-between;gap:10px;align-items:center}
+.p.old{border-color:var(--wr);background:var(--wrb)}
+.n{font-weight:600}
+.m{color:var(--mut);font-size:.85rem}
+.t{font-variant-numeric:tabular-nums;font-weight:600;color:var(--ac)}
+.tag{display:inline-block;font-size:.72rem;padding:2px 8px;border-radius:99px;margin-top:4px;background:var(--okb);color:var(--ok)}
+.old .tag{background:transparent;color:var(--wr);border:1px solid var(--wr)}
+#msg{padding:14px;color:var(--mut);text-align:center}
+#map{display:none;background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:10px;margin-bottom:12px}
+#map .bar{margin:0}
+</style>
+</head>
+<body>
+<h1>Primeras visitas</h1>
+<div class="sub" id="upd">Cargando…</div>
+
+<div id="map"><b>Elige las columnas</b><div class="bar" style="margin-top:8px">
+<div><label>Fecha/hora</label><select id="cT"></select></div>
+<div><label>Nombre</label><select id="cN"></select></div>
+<div><label>Celular</label><select id="cP"></select></div>
+<div><label>&nbsp;</label><button id="ok">Aplicar</button></div></div></div>
+
+<div class="bar">
+<div><label>Día</label><input type="date" id="day"></div>
+<div><label>Desde</label><input type="time" id="h1"></div>
+<div><label>Hasta</label><input type="time" id="h2"></div>
+<div><label>Buscar</label><input type="search" id="q" placeholder="Nombre o celular"></div>
+</div>
+<label class="chk"><input type="checkbox" id="onlyNew" checked> Mostrar solo los que realmente son primera vez</label>
+
+<div class="stats">
+<div class="stat"><b id="sAll">0</b><span>Anotados</span></div>
+<div class="stat"><b id="sNew">0</b><span>Nuevos</span></div>
+<div class="stat"><b id="sOld">0</b><span>Ya habían venido</span></div>
+</div>
+<div id="list"></div>
+<div id="msg"></div>
+
+<script>
+// ====== CONFIGURACIÓN ======
+const SHEET_URL = "https://docs.google.com/spreadsheets/d/e/2PACX-1vQEdNnEtwfg2ul4uA7J7nOw5ecaDx388qB0VPylwEhQkKXCXeia3EMeQhyDYzqL-ocSnRHrD9ec9zMm/pub?output=csv";
+const REFRESH_MS = 60000;
+// ===========================
+
+const $ = id => document.getElementById(id);
+let header = [], raw = [], cols = {t:0,n:1,p:2}, rows = [];
+
+function parseCSV(s){
+  const out=[];let r=[],f="",q=false;
+  for(let i=0;i<s.length;i++){
+    const c=s[i];
+    if(q){ if(c=='"'){ if(s[i+1]=='"'){f+='"';i++} else q=false } else f+=c }
+    else if(c=='"') q=true;
+    else if(c==','){r.push(f);f=""}
+    else if(c=='\n'){r.push(f);out.push(r);r=[];f=""}
+    else if(c!='\r') f+=c;
+  }
+  if(f||r.length){r.push(f);out.push(r)}
+  return out;
+}
+const norm = s => (s||"").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/[^a-z\s]/g," ").split(/\s+/).filter(Boolean).sort().join(" ");
+const phone = s => { const d=(s||"").replace(/\D/g,""); return d.length>=7 ? d.slice(-8) : ""; };
+const pad = n => String(n).padStart(2,"0");
+const ymd = d => d.getFullYear()+"-"+pad(d.getMonth()+1)+"-"+pad(d.getDate());
+
+function detect(){
+  const f = re => header.findIndex(h=>re.test(h.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"")));
+  const t=f(/marca temporal|timestamp|fecha/), n=f(/nombre|name/), p=f(/celular|telefono|tel|whatsapp|movil|phone/);
+  return {t,n,p};
+}
+function fillSelects(){
+  ["cT","cN","cP"].forEach((id,i)=>{
+    $(id).innerHTML = header.map((h,j)=>`<option value="${j}">${h||"Columna "+(j+1)}</option>`).join("");
+    $(id).value = [cols.t,cols.n,cols.p][i];
+  });
+}
+function parseDate(s, dmy){
+  const m = (s||"").match(/(\d{1,4})[\/\-](\d{1,2})[\/\-](\d{1,4})[ ,T]*(\d{1,2})?:?(\d{2})?:?(\d{2})?/);
+  if(!m) return null;
+  let a=+m[1],b=+m[2],c=+m[3],y,mo,d;
+  if(a>31){y=a;mo=b;d=c}
+  else if(dmy){d=a;mo=b;y=c}
+  else {mo=a;d=b;y=c}
+  if(y<100) y+=2000;
+  const dt=new Date(y,mo-1,d,+m[4]||0,+m[5]||0,+m[6]||0);
+  return isNaN(dt)?null:dt;
+}
+function build(){
+  const sample = raw.map(r=>r[cols.t]||"");
+  // si algún primer número es >12 con formato a/b/yyyy, es día/mes; si algún segundo es >12, es mes/día
+  let dmy = true;
+  for(const s of sample){
+    const m=s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-]\d{2,4}/);
+    if(m){ if(+m[2]>12){dmy=false;break} if(+m[1]>12){dmy=true;break} }
+  }
+  rows = raw.map(r=>({dt:parseDate(r[cols.t],dmy), name:(r[cols.n]||"").trim(), tel:(r[cols.p]||"").trim()}))
+            .filter(r=>r.dt && (r.name||r.tel))
+            .sort((a,b)=>a.dt-b.dt);
+  const seenN=new Map(), seenP=new Map();
+  for(const r of rows){
+    r.day=ymd(r.dt); r.kn=norm(r.name); r.kp=phone(r.tel);
+    let prev=null;
+    if(r.kn && seenN.has(r.kn)) prev=seenN.get(r.kn);
+    if(r.kp && seenP.has(r.kp)){ const x=seenP.get(r.kp); if(!prev||x.dt<prev.dt) prev=x; }
+    if(prev){
+      r.old=true;
+      r.why = (prev.day===r.day ? "Duplicado del mismo día" : "Ya vino el "+prev.dt.toLocaleDateString("es",{day:"numeric",month:"short"}))
+              + (prev.kn===r.kn && prev.kp===r.kp ? " (mismo nombre y celular)" : prev.kp===r.kp && r.kp ? " (mismo celular)" : " (mismo nombre)");
+    }
+    if(r.kn && !seenN.has(r.kn)) seenN.set(r.kn,r);
+    if(r.kp && !seenP.has(r.kp)) seenP.set(r.kp,r);
+  }
+}
+function render(){
+  const day=$("day").value, h1=$("h1").value, h2=$("h2").value, q=$("q").value.toLowerCase().trim(), only=$("onlyNew").checked;
+  let list = rows.filter(r=>r.day===day);
+  list = list.filter(r=>{ const hm=pad(r.dt.getHours())+":"+pad(r.dt.getMinutes()); return (!h1||hm>=h1)&&(!h2||hm<=h2); });
+  if(q) list = list.filter(r=>r.name.toLowerCase().includes(q)||r.tel.includes(q));
+  const nOld=list.filter(r=>r.old).length;
+  $("sAll").textContent=list.length; $("sOld").textContent=nOld; $("sNew").textContent=list.length-nOld;
+  const shown = only ? list.filter(r=>!r.old) : list;
+  $("list").innerHTML = shown.slice().reverse().map(r=>`
+    <div class="p ${r.old?"old":""}"><div><div class="n">${esc(r.name||"(sin nombre)")}</div>
+    <div class="m">${esc(r.tel)}</div><span class="tag">${r.old?esc(r.why):"Primera vez"}</span></div>
+    <div class="t">${pad(r.dt.getHours())}:${pad(r.dt.getMinutes())}</div></div>`).join("");
+  $("msg").textContent = shown.length ? "" : "No hay registros con estos filtros.";
+}
+const esc = s => String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+
+async function load(){
+  try{
+    const res = await fetch(SHEET_URL+"&t="+Date.now());
+    if(!res.ok) throw new Error(res.status);
+    const data = parseCSV(await res.text()).filter(r=>r.some(c=>c.trim()));
+    header=data[0]; raw=data.slice(1);
+    const d=detect();
+    if(d.t<0||d.n<0||d.p<0){ $("map").style.display="block"; cols={t:Math.max(d.t,0),n:Math.max(d.n,0),p:Math.max(d.p,0)}; }
+    else cols=d;
+    fillSelects(); build(); render();
+    $("upd").textContent="Actualizado a las "+new Date().toLocaleTimeString("es",{hour:"2-digit",minute:"2-digit"})+" · se refresca cada minuto";
+  }catch(e){
+    $("upd").textContent="No se pudo cargar la hoja. Revisa que esté publicada como web y que abras esta página desde un servidor (no como archivo local en algunos navegadores).";
+  }
+}
+$("ok").onclick=()=>{cols={t:+$("cT").value,n:+$("cN").value,p:+$("cP").value};build();render()};
+["day","h1","h2","q","onlyNew"].forEach(id=>$(id).addEventListener("input",render));
+$("day").value=ymd(new Date());
+load(); setInterval(load,REFRESH_MS);
+</script>
+</body>
+</html>
